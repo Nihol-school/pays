@@ -83,6 +83,7 @@
 
   <div class="toolbar">
     <input type="text" id="search" placeholder="Поиск по имени или классу…">
+    <select id="filterMonth"></select>
     <select id="filterClass"><option value="all">Все классы</option></select>
     <select id="filterStatus">
       <option value="all">Все ученики</option>
@@ -102,6 +103,7 @@
 const CSV_URL = "https://docs.google.com/spreadsheets/d/e/2PACX-1vQQPhm8c6M3orD6W6ffrGnYIUDsthkA_WMU0iU9el_5EkoCg1LkzwHldk1_o_UfXAQC3lLX_NJUVJd2/pub?gid=721660186&single=true&output=csv";
 
 let students = [];
+let months = []; // [{label, colIndex}]
 const el = id => document.getElementById(id);
 const fmt = n => Number(n||0).toLocaleString('ru-RU');
 const escapeHtml = s => String(s).replace(/[&<>"']/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -129,19 +131,46 @@ async function loadData(){
     }
     if(headerIdx===-1) throw new Error('Не найдена таблица учеников в этом листе');
 
+    // Определяем колонки "Остаток" по месяцам: col 2 = начальный остаток,
+    // затем повторяются тройки (Начислено, Оплачено, Остаток) на каждый месяц.
+    // Номера месяцев (1-12) стоят в самой первой строке листа, по одной цифре на тройку колонок.
+    const headerRow = rows[headerIdx];
+    const labelRow = rows[0] || [];
+    const monthNames = ['Январь','Февраль','Март','Апрель','Май','Июнь','Июль','Август','Сентябрь','Октябрь','Ноябрь','Декабрь'];
+    const maxCol = headerRow.length;
+    months = [];
+    for(let k=1; (3*k+2) < maxCol; k++){
+      const balCol = 3*k + 2;
+      // ищем номер месяца в первой строке листа, в пределах этой тройки колонок
+      let label = '';
+      for(let c=3*k; c<=balCol; c++){
+        const v = labelRow[c] && String(labelRow[c]).trim();
+        if(v){
+          const num = parseInt(v);
+          label = (!isNaN(num) && num>=1 && num<=12) ? monthNames[num-1] : v;
+          break;
+        }
+      }
+      months.push({label: label || ('Месяц '+k), colIndex: balCol});
+    }
+    if(months.length===0){
+      // подстраховка: если формула не распозналась, берём последнюю колонку как один "месяц"
+      months.push({label:'Текущий остаток', colIndex: headerRow.length-1});
+    }
+
     students = [];
     for(let i=headerIdx+1;i<rows.length;i++){
       const row = rows[i];
       const className = (row[0]||'').trim();
       const name = (row[1]||'').trim();
       if(!className && !name) continue;
-      let lastVal = '';
-      for(let j=row.length-1;j>=2;j--){
-        if(row[j]!==undefined && row[j]!==''){ lastVal = row[j]; break; }
-      }
-      const balance = parseNum(lastVal);
-      students.push({className: className||'—', name: name||'(без имени)', balance});
+      const balances = months.map(m => parseNum(row[m.colIndex]));
+      students.push({className: className||'—', name: name||'(без имени)', balances});
     }
+
+    const monthSel = el('filterMonth');
+    monthSel.innerHTML = months.map((m,idx)=>`<option value="${idx}">${escapeHtml(m.label)}</option>`).join('');
+    monthSel.value = months.length-1; // по умолчанию — последний (самый свежий) месяц
 
     el('updatedLabel').textContent = 'Обновлено: ' + new Date().toLocaleString('ru-RU');
     render();
@@ -152,11 +181,17 @@ async function loadData(){
   el('refreshBtn').disabled = false;
 }
 
+function currentMonthIdx(){
+  const v = parseInt(el('filterMonth').value);
+  return isNaN(v) ? months.length-1 : v;
+}
+
 function renderStats(){
+  const mIdx = currentMonthIdx();
   const total = students.length;
-  const debtStudents = students.filter(s=>s.balance>0);
-  const paidStudents = students.filter(s=>s.balance<=0);
-  const totalDebt = debtStudents.reduce((a,s)=>a+s.balance,0);
+  const debtStudents = students.filter(s=>s.balances[mIdx]>0);
+  const paidStudents = students.filter(s=>s.balances[mIdx]<=0);
+  const totalDebt = debtStudents.reduce((a,s)=>a+s.balances[mIdx],0);
   el('stats').innerHTML = `
     <div class="stat"><div class="lbl">Всего учеников</div><div class="val">${total}</div></div>
     <div class="stat paid"><div class="lbl">Оплатили</div><div class="val">${paidStudents.length}</div></div>
@@ -167,6 +202,7 @@ function renderStats(){
 
 function render(){
   renderStats();
+  const mIdx = currentMonthIdx();
   const search = el('search').value.trim().toLowerCase();
   const classSel = el('filterClass');
   const keepClass = classSel.value;
@@ -177,9 +213,10 @@ function render(){
   const statusFilter = el('filterStatus').value;
 
   let list = students.filter(s=>{
+    const balance = s.balances[mIdx];
     if(classFilter!=='all' && s.className!==classFilter) return false;
-    if(statusFilter==='debt' && s.balance<=0) return false;
-    if(statusFilter==='paid' && s.balance>0) return false;
+    if(statusFilter==='debt' && balance<=0) return false;
+    if(statusFilter==='paid' && balance>0) return false;
     if(search && !(s.name.toLowerCase().includes(search) || s.className.toLowerCase().includes(search))) return false;
     return true;
   });
@@ -194,13 +231,14 @@ function render(){
   const classNames = Object.keys(byClass).sort((a,b)=>a.localeCompare(b,'ru',{numeric:true}));
 
   el('content').innerHTML = classNames.map(cn=>{
-    const rows = byClass[cn].sort((a,b)=>b.balance-a.balance).map(s=>{
-      const isPaid = s.balance<=0;
+    const rows = byClass[cn].sort((a,b)=>b.balances[mIdx]-a.balances[mIdx]).map(s=>{
+      const balance = s.balances[mIdx];
+      const isPaid = balance<=0;
       return `
         <div class="stu-row">
           <span class="stu-name">${escapeHtml(s.name)}</span>
           <span class="stu-right">
-            <span class="stu-bal" style="color:${isPaid?'var(--green)':'var(--brick)'}">${isPaid? (s.balance<0? 'переплата '+fmt(-s.balance) : 'оплачено') : fmt(s.balance)+' сум'}</span>
+            <span class="stu-bal" style="color:${isPaid?'var(--green)':'var(--brick)'}">${isPaid? (balance<0? 'переплата '+fmt(-balance) : 'оплачено') : fmt(balance)+' сум'}</span>
             <span class="badge ${isPaid?'paid':'debt'}">${isPaid?'✓ оплачено':'долг'}</span>
           </span>
         </div>`;
@@ -210,6 +248,7 @@ function render(){
 }
 
 el('search').oninput = render;
+el('filterMonth').onchange = render;
 el('filterClass').onchange = render;
 el('filterStatus').onchange = render;
 el('refreshBtn').onclick = loadData;
