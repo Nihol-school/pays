@@ -35,6 +35,12 @@
   header h1{font-family:var(--serif);font-size:clamp(20px,5vw,28px);margin:0 0 4px;}
   header p{margin:0;color:#C9C2B2;font-size:14px;}
   .wrap{max-width:900px;margin:0 auto;padding:18px 16px 0;}
+  .school-tabs{display:flex;gap:8px;margin-bottom:16px;flex-wrap:wrap;}
+  .school-tab{
+    padding:9px 16px;border-radius:8px;border:1px solid var(--line);
+    background:#fff;font-size:14px;font-weight:600;cursor:pointer;color:var(--ink-soft);
+  }
+  .school-tab.active{background:var(--brass);border-color:var(--brass);color:#fff;}
   .cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin:-30px 0 18px;position:relative;z-index:2;}
   .stat{background:var(--paper);border:1px solid var(--line);border-radius:10px;padding:12px 14px;box-shadow:var(--card-shadow);}
   .stat .lbl{font-size:11px;text-transform:uppercase;letter-spacing:.06em;color:var(--ink-soft);}
@@ -73,12 +79,13 @@
 
 <header>
   <div class="wrap" style="padding-top:0;padding-bottom:0;">
-    <h1>💰 Проверка оплат учеников</h1>
-    <p>Данные напрямую из вашей Google-таблицы</p>
+    <h1 id="pageTitle">💰 Проверка оплат учеников</h1>
+    <p id="pageSubtitle">Данные напрямую из вашей Google-таблицы</p>
   </div>
 </header>
 
 <div class="wrap">
+  <div class="school-tabs" id="schoolTabs"></div>
   <div class="cards" id="stats"></div>
 
   <div class="toolbar">
@@ -100,7 +107,12 @@
 <footer class="appfoot">Данные читаются напрямую из опубликованной Google-таблицы при каждом обновлении страницы</footer>
 
 <script>
-const CSV_URL = "https://docs.google.com/spreadsheets/d/e/2PACX-1vQQPhm8c6M3orD6W6ffrGnYIUDsthkA_WMU0iU9el_5EkoCg1LkzwHldk1_o_UfXAQC3lLX_NJUVJd2/pub?gid=721660186&single=true&output=csv";
+const SCHOOLS = [
+  { id:'nlc', name:'Nihol Learning Centre', csvUrl:'https://docs.google.com/spreadsheets/d/e/2PACX-1vQQPhm8c6M3orD6W6ffrGnYIUDsthkA_WMU0iU9el_5EkoCg1LkzwHldk1_o_UfXAQC3lLX_NJUVJd2/pub?gid=721660186&single=true&output=csv' },
+  { id:'na', name:'Nihol Academy', csvUrl:'https://docs.google.com/spreadsheets/d/e/2PACX-1vRWd16329stqX7FV6VcC36YrqcXWFRWSsSbg8vnAzh9cHpAhaMGAriEewoducQxZIa0fgdKjbr5So-N/pub?gid=721660186&single=true&output=csv' }
+];
+let currentSchoolId = SCHOOLS[0].id;
+const schoolCache = {}; // {id: {students, months}}
 
 let students = [];
 let months = []; // [{label, colIndex}]
@@ -115,11 +127,42 @@ function parseNum(s){
   return isNaN(n) ? 0 : n;
 }
 
+function renderSchoolTabs(){
+  el('schoolTabs').innerHTML = SCHOOLS.map(s=>
+    `<button class="school-tab ${s.id===currentSchoolId?'active':''}" data-id="${s.id}">${escapeHtml(s.name)}</button>`
+  ).join('');
+  document.querySelectorAll('.school-tab').forEach(btn=>{
+    btn.onclick = ()=>{
+      if(btn.dataset.id===currentSchoolId) return;
+      currentSchoolId = btn.dataset.id;
+      renderSchoolTabs();
+      const school = SCHOOLS.find(s=>s.id===currentSchoolId);
+      el('pageTitle').textContent = '💰 ' + school.name;
+      if(schoolCache[currentSchoolId]){
+        students = schoolCache[currentSchoolId].students;
+        months = schoolCache[currentSchoolId].months;
+        rebuildMonthSelect();
+        render();
+      }else{
+        loadData();
+      }
+    };
+  });
+}
+
+function rebuildMonthSelect(){
+  const monthSel = el('filterMonth');
+  monthSel.innerHTML = months.map((m,idx)=>`<option value="${idx}">${escapeHtml(m.label)}</option>`).join('');
+  monthSel.value = months.length-1;
+}
+
 async function loadData(){
+  const school = SCHOOLS.find(s=>s.id===currentSchoolId);
+  el('pageTitle').textContent = '💰 ' + school.name;
   el('content').innerHTML = '<div class="empty">Загрузка данных…</div>';
   el('refreshBtn').disabled = true;
   try{
-    const res = await fetch(CSV_URL + '&t=' + Date.now());
+    const res = await fetch(school.csvUrl + '&t=' + Date.now());
     if(!res.ok) throw new Error('HTTP ' + res.status);
     const text = await res.text();
     const parsed = Papa.parse(text, {skipEmptyLines:false});
@@ -168,9 +211,8 @@ async function loadData(){
       students.push({className: className||'—', name: name||'(без имени)', balances});
     }
 
-    const monthSel = el('filterMonth');
-    monthSel.innerHTML = months.map((m,idx)=>`<option value="${idx}">${escapeHtml(m.label)}</option>`).join('');
-    monthSel.value = months.length-1; // по умолчанию — последний (самый свежий) месяц
+    schoolCache[currentSchoolId] = {students, months};
+    rebuildMonthSelect();
 
     el('updatedLabel').textContent = 'Обновлено: ' + new Date().toLocaleString('ru-RU');
     render();
@@ -253,6 +295,7 @@ el('filterClass').onchange = render;
 el('filterStatus').onchange = render;
 el('refreshBtn').onclick = loadData;
 
+renderSchoolTabs();
 loadData();
 </script>
 </body>
